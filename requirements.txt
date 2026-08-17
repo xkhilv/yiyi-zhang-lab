@@ -1,0 +1,17 @@
+# Exact pins, on purpose.
+#
+# The two lab tools are deployed as separate Streamlit apps but are supposed to
+# render identically, and that contract spans two independently-installed
+# environments -- only exact pins make it real.
+#
+# Versions match Yiming's project wherever the two share a
+# package. Bump both together, then re-run `pytest tests/ -v`.
+streamlit==1.61.1
+impedance==1.7.1
+galvani==0.5.0
+plotly==6.9.0
+matplotlib==3.11.1
+pandas==3.0.5
+numpy==2.5.2
+scipy==1.18.0
+pyarrow==24.0.0
