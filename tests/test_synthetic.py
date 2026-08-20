@@ -1,10 +1,3 @@
-"""Validation against synthetic data whose true circuit parameters are known.
-
-This is the primary correctness check: if the pipeline can recover parameters
-it generated itself, the equations, the weighting and the sign handling all
-line up.  Only after that do the tests touch real files.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -45,7 +38,7 @@ def test_circuit_parameters_names_and_units():
 def test_default_bounds_match_impedance_py():
     lower, upper = default_bounds(CIRCUIT)
     assert lower == [0.0, 0.0, 0.0, 0.0]
-    # CPE exponent is the only capped parameter.
+
     assert upper[:3] == [np.inf, np.inf, np.inf]
     assert upper[3] == 1.0
 
@@ -88,7 +81,7 @@ def test_auto_initial_guess_is_close_enough_to_converge():
     guess = estimate_initial_guess(sweep, CIRCUIT)
 
     assert len(guess) == 4
-    # R0 is read off the high-frequency intercept, R1 off the low-frequency span.
+
     assert guess[0] == pytest.approx(TRUE_VALUES[0], rel=0.05)
     assert guess[1] == pytest.approx(TRUE_VALUES[1], rel=0.2)
 
@@ -98,7 +91,6 @@ def test_auto_initial_guess_is_close_enough_to_converge():
 
 
 def test_real_and_imaginary_are_fitted_simultaneously():
-    """A fit to Z' alone would miss the CPE exponent; both parts must constrain it."""
     sweep = make_sweep(synthetic_Z())
     result = fit_sweep(sweep, CIRCUIT, [5.0, 50.0, 5e-6, 0.7])
 
@@ -108,12 +100,11 @@ def test_real_and_imaginary_are_fitted_simultaneously():
 
 def test_capacitive_response_has_negative_imaginary_part():
     Z = synthetic_Z()
-    # A purely capacitive/resistive circuit must never produce Z'' > 0.
+
     assert np.all(Z.imag <= 0)
 
 
 def test_sign_convention_survives_csv_round_trip(tmp_path):
-    """A CSV storing -Im(Z) must come back with the original Z''."""
     Z = synthetic_Z()
     csv_path = tmp_path / "spectrum.csv"
     csv_path.write_text(
@@ -132,7 +123,6 @@ def test_sign_convention_survives_csv_round_trip(tmp_path):
 
 
 def test_csv_with_plain_imaginary_column_is_not_negated():
-    """A file storing Im(Z) directly must not be flipped."""
     Z = synthetic_Z()
     body = "freq/Hz,Z',Z''\n" + "\n".join(
         f"{f:.17g},{z.real:.17g},{z.imag:.17g}" for f, z in zip(FREQUENCIES, Z)
@@ -147,9 +137,9 @@ def test_zero_and_invalid_frequency_rows_are_dropped():
     body = "\n".join(
         [
             "freq/Hz,Re(Z)/Ohm,-Im(Z)/Ohm",
-            "0,0,0",  # padding row
             "0,0,0",
-            "-5,1,1",  # negative frequency
+            "0,0,0",
+            "-5,1,1",
             "1000,10.5,2.5",
             "100,12.0,5.0",
             "10,20.0,9.0",
@@ -167,7 +157,7 @@ def test_zero_and_invalid_frequency_rows_are_dropped():
 
 def test_fit_failure_is_reported_not_raised():
     sweep = make_sweep(synthetic_Z())
-    result = fit_sweep(sweep, CIRCUIT, [1.0, 1.0])  # wrong number of guesses
+    result = fit_sweep(sweep, CIRCUIT, [1.0, 1.0])
 
     assert result.success is False
     assert "Expected 4 initial guesses" in result.message
@@ -194,7 +184,7 @@ def test_export_frames_are_consistent_with_the_fit():
 
     points = pointwise_frame([sweep], {sweep.sweep_id: result})
     assert len(points) == sweep.n_points
-    # Exported imaginary parts keep the true sign, and residuals are tiny.
+
     assert np.all(points["Z_im_meas"] <= 0)
     assert np.abs(points["res_re"]).max() < 1e-4
     assert np.abs(points["res_im"]).max() < 1e-4
@@ -210,7 +200,6 @@ def test_export_frames_are_consistent_with_the_fit():
     ],
 )
 def test_every_offered_preset_round_trips(circuit, values):
-    """Each preset must generate and then recover its own parameters."""
     Z = synthetic_Z(circuit, values)
     sweep = make_sweep(Z)
 
@@ -223,11 +212,6 @@ def test_every_offered_preset_round_trips(circuit, values):
         zip(names, result.values)
     )
 
-
-# --------------------------------------------------------------------------
-# The offered catalog. Driven by CIRCUIT_PRESETS itself so the dropdown can
-# never drift away from what actually parses and fits.
-# --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("circuit", list(CIRCUIT_PRESETS))
 def test_catalog_entries_parse(circuit):
@@ -244,14 +228,6 @@ def test_catalog_entries_parse(circuit):
 
 @pytest.mark.parametrize("circuit", list(CIRCUIT_PRESETS))
 def test_catalog_entries_fit_their_own_response(circuit):
-    """Each catalog circuit must recover the spectrum it generated.
-
-    The assertion is on the fitted *impedance*, not on the parameters: Wo and
-    Ws carry an R/tau pair that can trade off against the rest of the circuit,
-    so exact parameter recovery is not a fair invariant across the whole list.
-    """
-    # A plausible parameter vector for this circuit, taken from the same
-    # heuristic the app uses.
     reference = make_sweep(synthetic_Z())
     true_values = estimate_initial_guess(reference, circuit)
 
@@ -260,20 +236,10 @@ def test_catalog_entries_fit_their_own_response(circuit):
 
     sweep = make_sweep(Z)
 
-    # From the exact parameters, every circuit must reproduce itself.
     exact = fit_sweep(sweep, circuit, true_values)
     assert exact.success, f"{circuit}: {exact.message}"
     assert (np.abs(exact.Z_fit - Z) / np.abs(Z)).max() < 1e-6, circuit
 
-    # And from a start 20% off, standing in for a user's rough guess. The
-    # perturbation is clipped into the default bounds because CPE and La
-    # exponents are capped at 1, so a blind multiply would start out of range.
-    #
-    # 20% is deliberate rather than arbitrary: the nested circuit
-    # R0-p(R1-p(R2,CPE2),CPE1) converges exactly from +-20% and from +100%, but
-    # settles in a local minimum at exactly +40%. That sensitivity is real for
-    # nested and multi-time-constant circuits -- it is what the app's
-    # basinhopping option exists for -- not something the fitting code can fix.
     lower, upper = default_bounds(circuit)
     start = [
         float(
@@ -295,6 +261,5 @@ def test_catalog_entries_fit_their_own_response(circuit):
 
 
 def test_catalog_is_ordered_with_the_default_first():
-    """The default must be the first entry so it lands at the top of the list."""
     assert next(iter(CIRCUIT_PRESETS)) == CIRCUIT
     assert all(CIRCUIT_PRESETS.values()), "every catalog entry needs a description"

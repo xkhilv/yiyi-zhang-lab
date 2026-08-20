@@ -1,20 +1,3 @@
-"""Equivalent-circuit fitting, delegated to ``impedance.py``.
-
-The circuit equations, the default parameter bounds and the weighting scheme
-all come straight from ``impedance.py`` rather than being reimplemented here,
-which is what keeps this tool consistent with the reference package:
-
-* :class:`impedance.models.circuits.CustomCircuit` builds ``Z(f)`` from the
-  circuit string.
-* ``CustomCircuit.fit`` calls ``scipy.optimize.curve_fit`` on
-  ``hstack([Z.real, Z.imag])`` -- so the real and imaginary parts are fitted
-  **simultaneously**, against one shared parameter vector.
-* ``weight_by_modulus=True`` passes ``sigma = hstack([|Z|, |Z|])``, the standard
-  modulus weighting used when experimental variances are unknown.
-* Default bounds come from ``impedance``'s ``set_default_bounds``: 0 to infinity
-  for everything, except CPE and La exponents which are capped at 1.
-"""
-
 from __future__ import annotations
 
 import warnings
@@ -32,55 +15,46 @@ from impedance.models.circuits.fitting import (
 
 from .parsing import Sweep
 
-#: Circuit offered as the default in the UI.  Anything ``impedance.py`` accepts
-#: can be typed in instead.
+
+# Section 4a
 DEFAULT_CIRCUIT = "R0-p(R1,CPE1)"
 
-#: Standard EIS circuits offered in the picker, ordered simplest to most
-#: complex within each family, with a short note on when each applies.
-#:
-#: This is a curated catalog, not an exhaustive one: ``impedance.py`` fixes the
-#: set of *elements* (R, C, L, W, Wo, Ws, CPE, La, G, Gs, K, Zarc, TLMQ, T) but
-#: composes circuits from arbitrary strings, so the set of valid circuits is
-#: infinite. Anything not listed here is still reachable through the UI's
-#: "Custom…" option -- including the specialised elements (Gerischer ``G``/``Gs``,
-#: transmission line ``TLMQ``, porous electrode ``T``) deliberately left out to
-#: keep the list scannable.
+
 CIRCUIT_PRESETS: dict[str, str] = {
-    # One time constant
-    "R0-p(R1,CPE1)": "One depressed semicircle — the usual starting point.",
+
+    "R0-p(R1,CPE1)": "One depressed semicircle, the usual starting point.",
     "R0-p(R1,C1)": "One ideal (undepressed) semicircle.",
     "R0-Zarc1": "One depressed semicircle, parameterised as R, τ, α.",
-    # Diffusion / Randles
+
     "R0-p(R1-W1,CPE1)": "Randles with CPE, semi-infinite Warburg.",
     "R0-p(R1-W1,C1)": "Classic Randles, semi-infinite Warburg.",
     "R0-p(R1-Wo1,CPE1)": "Randles with CPE, open (finite-space) Warburg.",
     "R0-p(R1-Wo1,C1)": "Randles, open Warburg (impedance.py's built-in Randles).",
     "R0-p(R1-Ws1,CPE1)": "Randles with CPE, short (finite-length) Warburg.",
     "R0-p(R1,CPE1)-W1": "One semicircle with a series Warburg tail.",
-    # Two time constants
+
     "R0-p(R1,CPE1)-p(R2,CPE2)": "Two depressed semicircles.",
     "R0-p(R1,C1)-p(R2,C2)": "Two ideal semicircles.",
     "R0-p(R1,CPE1)-p(R2-W1,CPE2)": "Two time constants, diffusion in the second.",
     "R0-p(R1-p(R2,CPE2),CPE1)": "Two nested time constants.",
-    # With series inductance
+
     "L0-R0-p(R1,CPE1)": "Series inductor + one depressed semicircle.",
     "L0-R0-p(R1,CPE1)-p(R2,CPE2)": "Series inductor + two time constants.",
     "L0-R0-p(R1-W1,CPE1)": "Series inductor + Randles with CPE.",
-    # Simple / blocking
+
     "R0-CPE1": "Blocking electrode (series R + CPE).",
     "R0-C1": "Series RC.",
 }
 
 
+# Section 4b
 class CircuitError(ValueError):
-    """Raised when a circuit string cannot be interpreted."""
+    pass
 
 
+# Section 4c
 @dataclass
 class FitResult:
-    """Outcome of fitting one circuit to one sweep."""
-
     sweep_id: str
     circuit: str
     param_names: list[str]
@@ -100,7 +74,6 @@ class FitResult:
         return int(self.f.size)
 
     def parameter_rows(self) -> list[dict[str, Any]]:
-        """Rows for the parameter table / ``parameters.csv``."""
         rows = []
         for i, name in enumerate(self.param_names):
             value = float(self.values[i]) if self.values.size > i else float("nan")
@@ -138,17 +111,8 @@ class FitResult:
         return row
 
 
-# --------------------------------------------------------------------------
-# Circuit introspection
-# --------------------------------------------------------------------------
-
+# Section 4d
 def circuit_parameters(circuit: str) -> tuple[list[str], list[str]]:
-    """Return the parameter names and units for a circuit string.
-
-    Uses ``impedance.py``'s own naming, so ``R0-p(R1,CPE1)`` yields
-    ``['R0', 'R1', 'CPE1_0', 'CPE1_1']`` with units
-    ``['Ohm', 'Ohm', 'Ohm^-1 sec^a', '']``.
-    """
     circuit = (circuit or "").strip()
     if not circuit:
         raise CircuitError("Enter a circuit string, e.g. R0-p(R1,CPE1).")
@@ -173,7 +137,7 @@ def circuit_parameters(circuit: str) -> tuple[list[str], list[str]]:
             else:
                 names.append(element)
                 units.extend(definition.units)
-        # Round-trip through CustomCircuit so malformed nesting is caught too.
+
         probe = CustomCircuit(circuit=circuit, initial_guess=[1.0] * len(names))
         probe_names, probe_units = probe.get_param_names()
         return list(probe_names), list(probe_units)
@@ -183,58 +147,42 @@ def circuit_parameters(circuit: str) -> tuple[list[str], list[str]]:
         raise CircuitError(f"Invalid circuit string '{circuit}': {exc}") from exc
 
 
+# Section 4e
 def default_bounds(circuit: str) -> tuple[list[float], list[float]]:
-    """``impedance.py``'s default bounds (0..inf, CPE/La exponent <= 1)."""
     lower, upper = set_default_bounds(circuit)
     return list(map(float, lower)), list(map(float, upper))
 
 
-# --------------------------------------------------------------------------
-# Initial guesses
-# --------------------------------------------------------------------------
-
+# Section 4f
 def estimate_initial_guess(sweep: Sweep, circuit: str) -> list[float]:
-    """Heuristic starting values derived from the shape of the spectrum.
-
-    These are deliberately simple and always editable in the UI; their job is
-    to put ``curve_fit`` in the right basin, not to be accurate.
-    """
     names, _units = circuit_parameters(circuit)
 
     f = np.asarray(sweep.f, dtype=float)
     Z = np.asarray(sweep.Z, dtype=complex)
-    order = np.argsort(f)  # ascending frequency
+    order = np.argsort(f)
     f_sorted, Z_sorted = f[order], Z[order]
 
-    r_high = float(np.real(Z_sorted[-1]))  # series resistance at highest f
-    r_low = float(np.real(Z_sorted[0]))  # total resistance at lowest f
+    r_high = float(np.real(Z_sorted[-1]))
+    r_low = float(np.real(Z_sorted[0]))
     r_series = max(abs(r_high), 1e-9)
     r_polar = max(abs(r_low - r_high), r_series * 1e-3, 1e-9)
 
-    # Characteristic frequency: peak of -Im(Z), i.e. the top of the semicircle.
     minus_imag = -np.imag(Z_sorted)
     peak_index = int(np.argmax(minus_imag))
     f_peak = float(f_sorted[peak_index]) if minus_imag[peak_index] > 0 else float(np.median(f_sorted))
     f_peak = max(f_peak, 1e-12)
     omega_peak = 2.0 * np.pi * f_peak
 
-    capacitance = 1.0 / (r_polar * omega_peak)  # from omega_peak = 1/(RC)
-    # Warburg coefficient from the low-frequency 45-degree tail.
+    capacitance = 1.0 / (r_polar * omega_peak)
+
     warburg_sigma = max(abs(float(np.imag(Z_sorted[0]))) * np.sqrt(omega_peak), 1e-6)
-    # Inductance from any high-frequency inductive (positive Im) tail.
+
     inductance = max(abs(float(np.imag(Z_sorted[-1]))) / (2.0 * np.pi * f_sorted[-1]), 1e-9)
 
-    # A circuit with several parallel branches needs them to start *different*
-    # from each other. Giving every branch the same R and C makes the branches
-    # identical, which is a flat, degenerate starting point that curve_fit
-    # struggles to break out of. So share the polarisation resistance between
-    # the non-series resistors, and fan the capacitances out over decades so
-    # the time constants tau = RC start well separated.
-    elements = [name.split("_")[0] for name in names]  # 'CPE1_0' -> 'CPE1'
+    elements = [name.split("_")[0] for name in names]
     bases = [get_element_from_name(element) for element in elements]
     n_polar_resistors = max(bases.count("R") - 1, 1)
-    # Count capacitive *elements*, not parameter slots: a CPE contributes two
-    # names (Q and alpha) but is one branch.
+
     n_capacitive = max(
         len({e for e, b in zip(elements, bases) if b in ("C", "CPE")}), 1
     )
@@ -242,7 +190,6 @@ def estimate_initial_guess(sweep: Sweep, circuit: str) -> list[float]:
     r_branch = r_polar / n_polar_resistors
 
     def _spread(index: int) -> float:
-        """Fan the k-th capacitance out by one decade per branch, centred."""
         return 10.0 ** (index - (n_capacitive - 1) / 2.0)
 
     resistor_index = 0
@@ -281,10 +228,7 @@ def estimate_initial_guess(sweep: Sweep, circuit: str) -> list[float]:
     return guess
 
 
-# --------------------------------------------------------------------------
-# Fitting
-# --------------------------------------------------------------------------
-
+# Section 4g
 def _metrics(Z_measured: np.ndarray, Z_fit: np.ndarray, n_params: int) -> dict[str, float]:
     measured = np.hstack([Z_measured.real, Z_measured.imag])
     fitted = np.hstack([Z_fit.real, Z_fit.imag])
@@ -308,6 +252,7 @@ def _metrics(Z_measured: np.ndarray, Z_fit: np.ndarray, n_params: int) -> dict[s
     }
 
 
+# Section 4h
 def fit_sweep(
     sweep: Sweep,
     circuit: str,
@@ -316,8 +261,9 @@ def fit_sweep(
     weight_by_modulus: bool = True,
     f_range: tuple[float, float] | None = None,
     global_opt: bool = False,
+    include: Sequence[int] | None = None,
 ) -> FitResult:
-    """Fit one circuit to one sweep. Never raises -- failures are reported."""
+
     names, units = circuit_parameters(circuit)
     guess = [float(v) for v in initial_guess]
 
@@ -339,16 +285,22 @@ def fit_sweep(
 
     f = np.asarray(sweep.f, dtype=float)
     Z = np.asarray(sweep.Z, dtype=complex)
+    mask = np.ones(f.shape, dtype=bool)
     if f_range is not None:
         low, high = min(f_range), max(f_range)
-        mask = (f >= low) & (f <= high)
-        f, Z = f[mask], Z[mask]
+        mask &= (f >= low) & (f <= high)
+    if include is not None:
+        chosen = np.zeros(f.shape, dtype=bool)
+        wanted = np.asarray(list(include), dtype=int)
+        chosen[wanted[(wanted >= 0) & (wanted < f.size)]] = True
+        mask &= chosen
+    f, Z = f[mask], Z[mask]
 
     base.f, base.Z_measured = f, Z
     if f.size < len(names):
         base.message = (
-            f"Only {f.size} points in the selected frequency range for "
-            f"{len(names)} free parameters."
+            f"Only {f.size} of {sweep.n_points} points are selected, and "
+            f"{circuit} has {len(names)} free parameters. Widen the selection."
         )
         return base
 
@@ -388,6 +340,7 @@ def fit_sweep(
     return base
 
 
+# Section 4i
 def fit_all(
     sweeps: Sequence[Sweep],
     circuit: str,
@@ -397,8 +350,9 @@ def fit_all(
     f_range: tuple[float, float] | None = None,
     global_opt: bool = False,
     progress=None,
+    includes: dict[str, Sequence[int]] | None = None,
 ) -> list[FitResult]:
-    """Fit the same circuit to every sweep (requirement: one circuit for all)."""
+
     results: list[FitResult] = []
     for index, sweep in enumerate(sweeps):
         guess = initial_guesses.get(sweep.sweep_id) or estimate_initial_guess(sweep, circuit)
@@ -411,6 +365,7 @@ def fit_all(
                 weight_by_modulus=weight_by_modulus,
                 f_range=f_range,
                 global_opt=global_opt,
+                include=(includes or {}).get(sweep.sweep_id),
             )
         )
         if progress is not None:

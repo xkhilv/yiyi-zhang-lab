@@ -1,10 +1,3 @@
-"""Interactive EIS fitting tool.
-
-Upload → Parse → Select circuit → Fit → Visualize → Export
-
-Run with:  streamlit run app.py
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -20,36 +13,48 @@ from eis.fitting import (
     default_bounds,
     estimate_initial_guess,
     fit_all,
+    fit_sweep,
 )
 from eis.parsing import load_many
 
+# Section 1a
 st.set_page_config(page_title="Yiyi's project", layout="wide")
 
 CUSTOM_LABEL = "Custom…"
 
 
-# --------------------------------------------------------------------------
-# Parsing (cached on the raw bytes so re-runs don't re-parse)
-# --------------------------------------------------------------------------
-
+# Section 1b
 @st.cache_data(show_spinner=False)
 def parse_files(payload: tuple[tuple[str, bytes], ...]):
     return load_many(payload)
 
 
+# Section 1c
 def _clear_results() -> None:
     st.session_state.pop("results", None)
     st.session_state.pop("fitted_circuit", None)
-    # The bundle is built from a specific circuit and curve selection, so it goes
-    # stale the moment either changes. The download below double-checks with a
-    # signature; dropping the bytes here keeps them from lingering in the session.
+
     st.session_state.pop("bundle", None)
 
 
-# --------------------------------------------------------------------------
-# Sidebar: upload and fitting controls
-# --------------------------------------------------------------------------
+# Section 1d
+def _included() -> dict[str, list[int]]:
+    return st.session_state.setdefault("included", {})
 
+
+# Section 1e
+def _selected_indices(selection, measured_trace: int = 0) -> list[int]:
+    points = (selection or {}).get("points") or []
+    return sorted(
+        {
+            int(p["point_index"])
+            for p in points
+            if p.get("curve_number") == measured_trace and "point_index" in p
+        }
+    )
+
+
+# Section 1f
 st.sidebar.title("Yiyi's project")
 
 uploaded = st.sidebar.file_uploader(
@@ -64,13 +69,12 @@ uploaded = st.sidebar.file_uploader(
 
 sources: list[tuple[str, bytes]] = [(file.name, file.getvalue()) for file in uploaded or []]
 
+# Section 1g
 if not sources:
     st.sidebar.caption("No files uploaded yet.")
     st.title("Yiyi's project")
     st.markdown(
         """
-Fit equivalent circuits to electrochemical impedance spectra, in the browser.
-
 **Upload files in the sidebar to begin.**
 
 | Step | What happens |
@@ -81,14 +85,11 @@ Fit equivalent circuits to electrochemical impedance spectra, in the browser.
 | **Fit** | One circuit for all curves; real and imaginary parts fitted simultaneously |
 | **Visualize** | Nyquist, Bode and residual plots, measured against fitted |
 | **Export** | Parameters with units and errors, metrics, point-by-point results and 300 dpi figures |
-
-Impedance is treated as **Z(f) = Z′(f) + jZ″(f)**. BioLogic files store `-Im(Z)`;
-that sign is inverted on import, so Z″ is the true imaginary part throughout and
-Nyquist plots show −Z″ as usual.
         """
     )
     st.stop()
 
+# Section 1h
 payload = tuple(sources)
 sweeps, parse_errors = parse_files(payload)
 
@@ -99,8 +100,8 @@ if not sweeps:
     st.error("No usable EIS data was found in the uploaded files.")
     st.stop()
 
-# --- Circuit selection -----------------------------------------------------
 
+# Section 1i
 st.sidebar.subheader("2 · Equivalent circuit")
 preset_options = [*CIRCUIT_PRESETS.keys(), CUSTOM_LABEL]
 preset = st.sidebar.selectbox(
@@ -131,10 +132,10 @@ else:
 with st.sidebar.expander("What these circuits mean"):
     st.markdown(
         "\n".join(
-            f"- **`{name}`** — {description}"
+            f"- **`{name}`**: {description}"
             for name, description in CIRCUIT_PRESETS.items()
         )
-        + "\n- **Custom…** — any other circuit, in impedance.py string syntax."
+        + "\n- **Custom…**: any other circuit, in impedance.py string syntax."
     )
 
 try:
@@ -148,8 +149,8 @@ st.sidebar.caption(
     "Parameters: " + ", ".join(f"`{n}`" for n in param_names)
 )
 
-# --- Fitting options -------------------------------------------------------
 
+# Section 1j
 st.sidebar.subheader("3 · Fitting options")
 weight_by_modulus = st.sidebar.checkbox(
     "Weight by modulus |Z|",
@@ -202,13 +203,10 @@ if crop:
 else:
     f_range = None
 
-# --------------------------------------------------------------------------
-# Main page
-# --------------------------------------------------------------------------
 
+# Section 1k
 st.title("Yiyi's project")
 
-# --- Parsed sweeps ---------------------------------------------------------
 
 with st.container(border=True):
     st.subheader("Detected curves")
@@ -243,7 +241,6 @@ with st.container(border=True):
         st.warning("Select at least one curve to fit.")
         st.stop()
 
-# --- Initial guess, bounds and the fit itself ------------------------------
 
 with st.container(border=True):
     st.subheader("Initial guess and bounds")
@@ -301,6 +298,7 @@ with st.container(border=True):
             f_range=f_range,
             global_opt=global_opt,
             progress=_tick,
+            includes=_included(),
         )
         progress.empty()
         st.session_state["results"] = {r.sweep_id: r for r in results}
@@ -325,9 +323,8 @@ ordered_results = [results_map[s.sweep_id] for s in selected if s.sweep_id in re
 failed = [r for r in ordered_results if not r.success]
 if failed:
     for result in failed:
-        st.error(f"**{result.sweep_id}** — {result.message}", icon="⚠️")
+        st.error(f"**{result.sweep_id}**: {result.message}", icon="⚠️")
 
-# --- Results ---------------------------------------------------------------
 
 with st.container(border=True):
     st.subheader("Fitted parameters")
@@ -343,6 +340,27 @@ with st.container(border=True):
                 "Rel. error (%)": st.column_config.NumberColumn(format="%.2f"),
                 "Initial guess": st.column_config.NumberColumn(format="%.4g"),
             },
+        )
+
+    capacitance = export.capacitance_frame(ordered_results)
+    if not capacitance.empty:
+        st.markdown("**Pseudo-capacitance**")
+        st.dataframe(
+            capacitance,
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "Q (Ohm^-1 s^alpha)": st.column_config.NumberColumn(format="%.4g"),
+                "alpha": st.column_config.NumberColumn(format="%.3f"),
+                "R (Ohm)": st.column_config.NumberColumn(format="%.4g"),
+                "C (F)": st.column_config.NumberColumn(format="%.4g"),
+            },
+        )
+        st.caption(
+            "C = Q^(1/α) · R^((1/α) − 1), from BioLogic application note 20. It is "
+            "defined only where a CPE sits in parallel with a resistor, so a "
+            "blocking electrode reports no value. Zarc is the same branch written "
+            "as R, τ and γ, giving C = τ / R."
         )
 
     with st.expander("Goodness of fit", expanded=True):
@@ -364,7 +382,6 @@ with st.container(border=True):
             "comparable number across curves of different impedance scale."
         )
 
-# --- Plots -----------------------------------------------------------------
 
 with st.container(border=True):
     st.subheader("Measured vs. fitted")
@@ -375,14 +392,73 @@ with st.container(border=True):
             "Curve", [s.sweep_id for s in selected], label_visibility="collapsed"
         )
         sweep = next(s for s in selected if s.sweep_id == chosen_id)
-        result = results_map.get(chosen_id)
 
         left, right = st.columns(2)
-        # Streamlit's default theme is kept on purpose -- see eis/theme.py for why
-        # theme=None would hand unset trace colours to Plotly's palette rather than
-        # ours. Determinism comes from style_figure setting colorway explicitly.
-        left.plotly_chart(plots.nyquist(sweep, result), width="stretch")
+
+        event = left.plotly_chart(
+            plots.nyquist(sweep, results_map.get(chosen_id)),
+            width="stretch",
+            on_select="rerun",
+            selection_mode="box",
+            key=f"nyquist_select_{chosen_id}",
+        )
+
+        picked = _selected_indices(getattr(event, "selection", None))
+        stored = _included()
+        if picked and picked != stored.get(chosen_id):
+            stored[chosen_id] = picked
+
+            with st.spinner("Refitting this curve…"):
+                refit = fit_sweep(
+                    sweep,
+                    circuit,
+                    (
+                        estimate_initial_guess(sweep, circuit)
+                        if auto_guess
+                        else manual_guess
+                    ),
+                    bounds=bounds,
+                    weight_by_modulus=weight_by_modulus,
+                    f_range=f_range,
+                    global_opt=global_opt,
+                    include=picked,
+                )
+            st.session_state.setdefault("results", {})[chosen_id] = refit
+            st.rerun()
+
+        result = results_map.get(chosen_id)
         right.plotly_chart(plots.bode(sweep, result), width="stretch")
+
+        chosen_points = stored.get(chosen_id)
+        if chosen_points:
+            fit_column, reset_column = st.columns([3, 1], vertical_alignment="center")
+            fit_column.caption(
+                f"Fitting {len(chosen_points)} of {sweep.n_points} points. "
+                "Drag a new box to change the selection."
+            )
+            if reset_column.button("Use all points", key=f"reset_{chosen_id}"):
+                stored.pop(chosen_id, None)
+                with st.spinner("Refitting this curve…"):
+                    st.session_state.setdefault("results", {})[chosen_id] = fit_sweep(
+                        sweep,
+                        circuit,
+                        (
+                            estimate_initial_guess(sweep, circuit)
+                            if auto_guess
+                            else manual_guess
+                        ),
+                        bounds=bounds,
+                        weight_by_modulus=weight_by_modulus,
+                        f_range=f_range,
+                        global_opt=global_opt,
+                    )
+                st.rerun()
+        else:
+            st.caption(
+                "Fitting all points. Drag a box on the Nyquist chart to fit only "
+                "part of the spectrum."
+            )
+
         if result is not None and result.success:
             st.plotly_chart(plots.residuals(result), width="stretch")
 
@@ -396,7 +472,6 @@ with st.container(border=True):
             width="stretch",
         )
 
-# --- Export ----------------------------------------------------------------
 
 with st.container(border=True):
     st.subheader("Export")
@@ -415,8 +490,6 @@ with st.container(border=True):
         + (", and separate Nyquist / Bode / residual PNGs per curve." if include_figures else ".")
     )
 
-    # What a built bundle actually depends on. Anything here changing makes the
-    # stored archive a lie, so the download is withheld until it is rebuilt.
     bundle_signature = (circuit, frozenset(selected_ids), include_figures)
 
     if st.button("Build results bundle"):

@@ -1,15 +1,3 @@
-"""Build the downloadable results bundle.
-
-Contents of the ZIP:
-
-``parameters.csv``   fitted value, 1σ standard error, relative error and unit
-                     for every parameter of every sweep
-``metrics.csv``      goodness-of-fit per sweep (RMSE, chi-squared, ...)
-``pointwise.csv``    f, measured and fitted Z' / Z'', and residuals per point
-``figures/``         Nyquist, Bode and residual PNGs, one file each per sweep
-``README.txt``       what the columns mean and the sign convention used
-"""
-
 from __future__ import annotations
 
 import io
@@ -22,9 +10,11 @@ import numpy as np
 import pandas as pd
 
 from . import plots
+from .capacitance import all_capacitance_rows
 from .fitting import FitResult
 from .parsing import Sweep
 
+# Section 7a
 _README = """\
 EIS fitting results
 ===================
@@ -65,21 +55,37 @@ res_re_pct, res_im_pct residual as a percentage of |Z_measured|
 """
 
 
+# Section 7b
 def _safe_name(text: str) -> str:
-    """Make a sweep id usable as a filename."""
     cleaned = re.sub(r"[^\w.\-]+", "_", str(text)).strip("_")
     return cleaned[:120] or "sweep"
 
 
+# Section 7c
 def parameters_frame(results: Sequence[FitResult]) -> pd.DataFrame:
     rows = [row for result in results for row in result.parameter_rows()]
     return pd.DataFrame(rows)
 
 
+# Section 7d
+def capacitance_frame(results: Sequence[FitResult]) -> pd.DataFrame:
+    rows = all_capacitance_rows(results)
+    if not rows:
+        return pd.DataFrame(
+            columns=[
+                "Sweep", "Element", "Paired R", "Q (Ohm^-1 s^alpha)",
+                "alpha", "R (Ohm)", "C (F)", "Note",
+            ]
+        )
+    return pd.DataFrame(rows)
+
+
+# Section 7e
 def metrics_frame(results: Sequence[FitResult]) -> pd.DataFrame:
     return pd.DataFrame([result.metric_row() for result in results])
 
 
+# Section 7f
 def pointwise_frame(
     sweeps: Sequence[Sweep], results: dict[str, FitResult]
 ) -> pd.DataFrame:
@@ -117,16 +123,19 @@ def pointwise_frame(
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
+# Section 7g
 def sweeps_frame(sweeps: Sequence[Sweep]) -> pd.DataFrame:
     return pd.DataFrame([sweep.summary_row() for sweep in sweeps])
 
 
+# Section 7h
 def _figure_bytes(figure) -> bytes:
     buffer = io.BytesIO()
     figure.savefig(buffer, format="png", dpi=300, facecolor=figure.get_facecolor())
     return buffer.getvalue()
 
 
+# Section 7i
 def build_zip(
     sweeps: Sequence[Sweep],
     results: dict[str, FitResult],
@@ -135,7 +144,7 @@ def build_zip(
     bounds: str = "impedance.py defaults (0 to inf; CPE/La exponent <= 1)",
     include_figures: bool = True,
 ) -> bytes:
-    """Assemble the results ZIP and return its bytes."""
+
     import matplotlib.pyplot as plt
 
     result_list = [results[s.sweep_id] for s in sweeps if s.sweep_id in results]
@@ -152,6 +161,9 @@ def build_zip(
             ),
         )
         archive.writestr("sweeps.csv", sweeps_frame(sweeps).to_csv(index=False))
+        capacitance = capacitance_frame(result_list)
+        if not capacitance.empty:
+            archive.writestr("capacitance.csv", capacitance.to_csv(index=False))
         if result_list:
             archive.writestr(
                 "parameters.csv", parameters_frame(result_list).to_csv(index=False)

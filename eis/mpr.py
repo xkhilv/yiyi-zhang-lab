@@ -1,33 +1,3 @@
-"""Reader for BioLogic ``.mpr`` binary files.
-
-Why this module exists
-----------------------
-``galvani`` is the standard Python reader for ``.mpr`` files, but version 0.5.0
-cannot read files written by recent EC-Lab versions when the record contains a
-column whose ID does not fit in one byte.  Its "EC-Lab >= 11.50" branch reads
-the column-ID block as bytes and then keeps every second one::
-
-    column_types = np.frombuffer(data[5:], dtype="u1", count=n_columns * 2)
-    column_types = column_types[1::2]
-
-For a two-byte ID such as 471 (``<Ece>/V``, stored little-endian as ``D7 01``)
-this keeps ``0xD7`` = 215 and drops the high byte, so the parse dies with
-``NotImplementedError: Column ID 215 ... is unknown``.  Every file in
-``raw_data/`` hits this, because they are three-electrode measurements that
-record ``<Ece>/V`` and the ``Zce`` / ``Zwe-ce`` channels.
-
-Rather than hardcode the layout that happens to work for those files, the
-fallback reader here *probes* the known layouts and accepts the one that
-decodes self-consistently (all column IDs known, and the remaining bytes are an
-exact whole number of records).  That keeps it working across EC-Lab versions.
-
-The column-ID tables and the module walker are reused from ``galvani`` instead
-of being copied, so this stays correct if upstream extends them.
-
-Note on licensing: ``galvani`` is GPL-3.0-or-later, so importing it makes this
-tool GPL for redistribution purposes.  (``impedance.py`` is MIT.)
-"""
-
 from __future__ import annotations
 
 import io
@@ -46,29 +16,28 @@ from galvani.BioLogic import (
     read_VMP_modules,
 )
 
-# (column-ID dtype, offset of the ID block, offset of the first data record).
-# Ordered most-likely-first; the modern EC-Lab >= 11.50 layout comes first
-# because it is the one galvani gets wrong and the one our files use.
+
 _LAYOUT_CANDIDATES: tuple[tuple[str, int, int], ...] = (
-    ("<u2", 6, 1007),  # EC-Lab >= 11.50 (data module reports version 0)
-    ("<u2", 5, 405),  # data module version 2
-    ("<u2", 5, 406),  # data module version 3
-    ("u1", 5, 100),  # legacy single-byte column IDs
+    ("<u2", 6, 1007),
+    ("<u2", 5, 405),
+    ("<u2", 5, 406),
+    ("u1", 5, 100),
 )
 
 
+# Section 3a
 class MPRParseError(ValueError):
-    """Raised when a ``.mpr`` file cannot be decoded by any known layout."""
+    pass
 
 
+# Section 3b
 @dataclass
 class MPRData:
-    """Decoded contents of one ``.mpr`` file."""
-
     df: pd.DataFrame
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+# Section 3c
 def _as_bytes(source: str | os.PathLike | bytes | bytearray | io.IOBase) -> bytes:
     if isinstance(source, (bytes, bytearray)):
         return bytes(source)
@@ -82,8 +51,8 @@ def _as_bytes(source: str | os.PathLike | bytes | bytearray | io.IOBase) -> byte
         return handle.read()
 
 
+# Section 3d
 def _expand_flags(df: pd.DataFrame, flags_dict: dict) -> pd.DataFrame:
-    """Unpack the single packed ``flags`` byte into its named boolean columns."""
     if "flags" not in df.columns:
         return df
     flags = df["flags"].to_numpy(dtype=np.uint8)
@@ -92,11 +61,10 @@ def _expand_flags(df: pd.DataFrame, flags_dict: dict) -> pd.DataFrame:
     return df.drop(columns=["flags"])
 
 
+# Section 3e
 def _decode_data_module(data: bytes) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Decode a ``VMP data`` module payload by probing the known layouts."""
     n_points = int(np.frombuffer(data, dtype="<u4", count=1, offset=0)[0])
-    # n_columns is a single byte in every layout; the byte after it is either
-    # the high byte of the count (always 0) or the low byte of the first ID.
+
     n_columns = int(np.frombuffer(data, dtype="u1", count=1, offset=4)[0])
     if n_points <= 0 or n_columns <= 0:
         raise MPRParseError(
@@ -157,6 +125,7 @@ def _decode_data_module(data: bytes) -> tuple[pd.DataFrame, dict[str, Any]]:
     return df, meta
 
 
+# Section 3f
 def _module_metadata(modules: list[dict]) -> dict[str, Any]:
     meta: dict[str, Any] = {}
     for module in modules:
@@ -172,12 +141,8 @@ def _module_metadata(modules: list[dict]) -> dict[str, Any]:
     return meta
 
 
+# Section 3g
 def read_mpr(source: str | os.PathLike | bytes | bytearray | io.IOBase) -> MPRData:
-    """Read a BioLogic ``.mpr`` file into a DataFrame plus metadata.
-
-    Tries ``galvani`` first so that any upstream fix is picked up automatically,
-    then falls back to the layout-probing reader above.
-    """
     raw = _as_bytes(source)
     if not raw.startswith(MPR_MAGIC[:22]):
         raise MPRParseError(
@@ -197,7 +162,7 @@ def read_mpr(source: str | os.PathLike | bytes | bytearray | io.IOBase) -> MPRDa
                 meta[attr] = str(value)
         return MPRData(df=df, metadata=meta)
     except (NotImplementedError, ValueError, AssertionError, KeyError, IndexError):
-        pass  # fall through to the layout-probing reader
+        pass
 
     modules = list(read_VMP_modules(io.BytesIO(raw[len(MPR_MAGIC):])))
     data_modules = [m for m in modules if m["shortname"].strip() == b"VMP data"]
