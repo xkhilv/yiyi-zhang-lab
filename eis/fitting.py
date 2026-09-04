@@ -163,9 +163,18 @@ def estimate_initial_guess(sweep: Sweep, circuit: str) -> list[float]:
     f_sorted, Z_sorted = f[order], Z[order]
 
     r_high = float(np.real(Z_sorted[-1]))
-    r_low = float(np.real(Z_sorted[0]))
     r_series = max(abs(r_high), 1e-9)
-    r_polar = max(abs(r_low - r_high), r_series * 1e-3, 1e-9)
+
+    # The polarisation resistance is the width of the arc, not the gap between
+    # the two end points. Reading it off the lowest-frequency point alone fails
+    # whenever the spectrum drifts at low frequency and curls back towards the
+    # origin: it then reports a fraction of the true R_p and the solver starts
+    # far enough away to settle in a degenerate minimum. Take the widest of the
+    # three estimates that a spectrum offers instead.
+    r_extent = float(np.real(Z_sorted).max()) - r_series
+    r_apex = 2.0 * float((-np.imag(Z_sorted)).max())
+    r_endpoint = abs(float(np.real(Z_sorted[0])) - r_high)
+    r_polar = max(r_extent, r_apex, r_endpoint, r_series * 1e-3, 1e-9)
 
     minus_imag = -np.imag(Z_sorted)
     peak_index = int(np.argmax(minus_imag))
@@ -252,6 +261,40 @@ def _metrics(Z_measured: np.ndarray, Z_fit: np.ndarray, n_params: int) -> dict[s
     }
 
 
+# Section 4g2
+_PIN_TOLERANCE = 1e-6
+
+
+def _pinned_parameters(
+    names: Sequence[str],
+    values: np.ndarray,
+    bounds: tuple[Sequence[float], Sequence[float]],
+) -> list[str]:
+    """Parameters that came to rest on a bound rather than inside it."""
+    lower, upper = bounds
+    pinned: list[str] = []
+    for i, name in enumerate(names):
+        if i >= values.size:
+            break
+        value = float(values[i])
+        low, high = float(lower[i]), float(upper[i])
+        scale = max(abs(low), abs(high) if np.isfinite(high) else 0.0, abs(value), 1.0)
+        if abs(value - low) <= _PIN_TOLERANCE * scale:
+            pinned.append(f"{name} = {value:.4g} (lower bound)")
+        elif np.isfinite(high) and abs(value - high) <= _PIN_TOLERANCE * scale:
+            pinned.append(f"{name} = {value:.4g} (upper bound)")
+    return pinned
+
+
+# Section 4g3
+def _coverage(Z_measured: np.ndarray, Z_fit: np.ndarray) -> float:
+    """Fraction of the measured Re Z span that the fitted curve reaches across."""
+    measured_span = float(Z_measured.real.max() - Z_measured.real.min())
+    if measured_span <= 0.0:
+        return 1.0
+    return float(Z_fit.real.max() - Z_fit.real.min()) / measured_span
+
+
 # Section 4h
 def fit_sweep(
     sweep: Sweep,
@@ -331,12 +374,41 @@ def fit_sweep(
     base.errors = errors
     base.Z_fit = np.asarray(Z_fit, dtype=complex)
     base.metrics = _metrics(Z, base.Z_fit, len(names))
+
+    notes: list[str] = []
+
+    # A converged fit is not automatically a usable one. Two failure modes make
+    # it through scipy without raising, and both of them are invisible on a
+    # Nyquist chart unless they are called out: a parameter parked on a bound
+    # (a CPE exponent driven to zero collapses the fitted curve to a single
+    # point, so no line is drawn at all), and a fit that reproduces only the
+    # first part of the arc because low-frequency drift dominated the residual.
+    pinned = _pinned_parameters(names, values, bounds or default_bounds(circuit))
+    if pinned:
+        notes.append(
+            "Fit converged onto its bounds (" + ", ".join(pinned) + "), which "
+            "usually means the starting values or the selected points, not the "
+            "circuit, are what the solver could not work with."
+        )
+
+    coverage = _coverage(Z, base.Z_fit)
+    base.metrics["Arc coverage (%)"] = 100.0 * coverage
+    if coverage < 0.75:
+        notes.append(
+            f"The fitted curve spans only {100.0 * coverage:.0f}% of the measured "
+            "Re Z range, so it tracks part of the spectrum and ignores the rest. "
+            "Low-frequency drift is the usual cause: those points have the "
+            "smallest |Z| and so the largest weight."
+        )
+
     if not np.all(np.isfinite(errors)):
-        base.message = (
+        notes.append(
             "Fit converged but the covariance matrix is not finite -- treat the "
             "reported standard errors with caution (often means a parameter is "
             "unconstrained by the data)."
         )
+
+    base.message = " ".join(notes)
     return base
 
 

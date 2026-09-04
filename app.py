@@ -15,7 +15,7 @@ from eis.fitting import (
     fit_all,
     fit_sweep,
 )
-from eis.parsing import load_many
+from eis.parsing import drift_tail_indices, load_many, stable_point_indices
 
 # Section 1a
 st.set_page_config(page_title="Yiyi's project", layout="wide")
@@ -42,7 +42,26 @@ def _included() -> dict[str, list[int]]:
     return st.session_state.setdefault("included", {})
 
 
-# Section 1e
+# Section 1e0
+def _auto_excluded(sweeps, enabled: bool) -> dict[str, list[int]]:
+    """Per-curve drift-tail exclusions, keyed the same way as manual picks."""
+    if not enabled:
+        return {}
+    auto = {}
+    for sweep in sweeps:
+        picked = stable_point_indices(sweep)
+        if picked is not None:
+            auto[sweep.sweep_id] = picked
+    return auto
+
+
+# Section 1e1
+def _fit_includes(sweeps, enabled: bool) -> dict[str, list[int]]:
+    """Points to fit per curve. A manual box selection overrides the automatic one."""
+    return {**_auto_excluded(sweeps, enabled), **_included()}
+
+
+# Section 1e2
 def _selected_indices(selection, measured_trace: int = 0) -> list[int]:
     points = (selection or {}).get("points") or []
     return sorted(
@@ -174,6 +193,17 @@ auto_guess = st.sidebar.checkbox(
     value=True,
     help="Derives starting values from the shape of each spectrum. Uncheck to enter your own.",
 )
+drop_drift_tail = st.sidebar.checkbox(
+    "Drop the low-frequency drift tail",
+    value=True,
+    help=(
+        "Excludes the points where Z' turns around and collapses back towards "
+        "the origin, which happens when the cell changed during the sweep. They "
+        "are the smallest |Z| in the spectrum, so modulus weighting gives them "
+        "the most influence and the fit follows them off the arc. Excluded from "
+        "the fit only -- the plots still show every measured point."
+    ),
+)
 
 f_all = np.concatenate([s.f for s in sweeps])
 f_lo_data, f_hi_data = float(f_all.min()), float(f_all.max())
@@ -298,7 +328,7 @@ with st.container(border=True):
             f_range=f_range,
             global_opt=global_opt,
             progress=_tick,
-            includes=_included(),
+            includes=_fit_includes(selected, drop_drift_tail),
         )
         progress.empty()
         st.session_state["results"] = {r.sweep_id: r for r in results}
@@ -324,6 +354,10 @@ failed = [r for r in ordered_results if not r.success]
 if failed:
     for result in failed:
         st.error(f"**{result.sweep_id}**: {result.message}", icon="⚠️")
+
+for result in ordered_results:
+    if result.success and result.message:
+        st.warning(f"**{result.sweep_id}**: {result.message}", icon="⚠️")
 
 
 with st.container(border=True):
@@ -374,12 +408,16 @@ with st.container(border=True):
                 "Reduced chi-squared": st.column_config.NumberColumn(format="%.4g"),
                 "Max |residual| (Ohm)": st.column_config.NumberColumn(format="%.4g"),
                 "Mean |Z| rel. residual (%)": st.column_config.NumberColumn(format="%.3f"),
+                "Arc coverage (%)": st.column_config.NumberColumn(format="%.1f"),
             },
         )
         st.caption(
             "RMSE is in ohms, over the stacked real and imaginary residuals "
             "(impedance.py's own definition). The relative residual is the more "
-            "comparable number across curves of different impedance scale."
+            "comparable number across curves of different impedance scale. Arc "
+            "coverage is how much of the measured Re Z range the fitted curve "
+            "spans: near 100% means the fit follows the whole spectrum, and a "
+            "small value means it reproduced only part of it."
         )
 
 
@@ -437,7 +475,7 @@ with st.container(border=True):
                 "Drag a new box to change the selection."
             )
             if reset_column.button("Use all points", key=f"reset_{chosen_id}"):
-                stored.pop(chosen_id, None)
+                stored[chosen_id] = list(range(sweep.n_points))
                 with st.spinner("Refitting this curve…"):
                     st.session_state.setdefault("results", {})[chosen_id] = fit_sweep(
                         sweep,
@@ -454,10 +492,22 @@ with st.container(border=True):
                     )
                 st.rerun()
         else:
-            st.caption(
-                "Fitting all points. Drag a box on the Nyquist chart to fit only "
-                "part of the spectrum."
-            )
+            drifted = drift_tail_indices(sweep) if drop_drift_tail else []
+            if drifted:
+                f_cut = float(sweep.f[drifted].max())
+                st.caption(
+                    f"Fitting {sweep.n_points - len(drifted)} of {sweep.n_points} "
+                    f"points: the {len(drifted)} below {f_cut:.4g} Hz were dropped "
+                    "because Z′ turns back towards the origin there, which no "
+                    "equivalent circuit can reproduce. Untick **Drop the "
+                    "low-frequency drift tail** in the sidebar to keep them, or "
+                    "drag a box on the Nyquist chart to choose the points yourself."
+                )
+            else:
+                st.caption(
+                    "Fitting all points. Drag a box on the Nyquist chart to fit only "
+                    "part of the spectrum."
+                )
 
         if result is not None and result.success:
             st.plotly_chart(plots.residuals(result), width="stretch")

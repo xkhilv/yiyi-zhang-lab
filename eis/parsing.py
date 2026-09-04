@@ -366,3 +366,55 @@ def load_many(files: Iterable[tuple[str, bytes]]) -> tuple[list[Sweep], list[str
         except Exception as exc:  # pragma: no cover - unexpected reader failure
             errors.append(f"'{name}': unexpected error while parsing -- {exc}")
     return sweeps, errors
+
+
+# Section 2s
+DRIFT_TAIL_FRACTION = 0.10
+
+
+def drift_tail_indices(sweep: Sweep, fraction: float = DRIFT_TAIL_FRACTION) -> list[int]:
+    """Indices of low-frequency points that the cell drifted through.
+
+    A stationary cell traces an arc whose real part rises monotonically as the
+    frequency falls, so Re Z is largest at the lowest frequency measured. When
+    the sample changes during the sweep -- an electrode drying out, a contact
+    relaxing, gas evolving -- the last decade instead turns around and collapses
+    back towards the origin, often with -Z'' crossing zero. Those points are not
+    a valid impedance of anything and no equivalent circuit can reproduce them.
+    Worse, they are the smallest |Z| in the spectrum, so under impedance.py's
+    1/|Z| weighting they carry the most weight and pull the fit off the arc.
+
+    Every point below the frequency of maximum Re Z is reported, but only when
+    the collapse is unambiguous: Re Z at the lowest frequency must have fallen
+    by more than ``fraction`` of the arc's width. A spectrum whose tail merely
+    flattens, or one with a genuine rising diffusion tail, reports nothing.
+    """
+    f = np.asarray(sweep.f, dtype=float)
+    Z = np.asarray(sweep.Z, dtype=complex)
+    if f.size < MIN_SWEEP_POINTS:
+        return []
+
+    order = np.argsort(f)
+    real = Z.real[order]
+
+    apex = int(np.argmax(real))
+    if apex == 0:
+        return []
+
+    r_series = float(real[-1])
+    span = float(real[apex]) - r_series
+    if span <= 0.0:
+        return []
+    if float(real[0]) >= float(real[apex]) - fraction * span:
+        return []
+
+    return sorted(int(order[i]) for i in range(apex))
+
+
+# Section 2t
+def stable_point_indices(sweep: Sweep, fraction: float = DRIFT_TAIL_FRACTION) -> list[int] | None:
+    """Indices to fit, or ``None`` when the whole sweep is usable."""
+    drifted = set(drift_tail_indices(sweep, fraction))
+    if not drifted:
+        return None
+    return [i for i in range(sweep.n_points) if i not in drifted]
